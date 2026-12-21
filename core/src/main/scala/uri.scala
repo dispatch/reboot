@@ -25,7 +25,10 @@ case class RawUri(
 }
 
 object RawUri {
-  def apply(str: String): RawUri = RawUri(new Uri(str))
+  // java.net.URI only parses an ASCII host, so an internationalized host is
+  // converted to its punycode form before parsing.
+  def apply(str: String): RawUri =
+    RawUri(new Uri(IDNDomainHelpers.urlWithAsciiHost(str)))
   def apply(subject: Uri): RawUri = RawUri(
     scheme = Option(subject.getScheme),
     userInfo = Option(subject.getRawUserInfo),

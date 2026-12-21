@@ -24,6 +24,30 @@
   was exhausted. To change the limit, override `maxLineLength` in your own
   `StringsBy` handler.
 
+### Fixed
+
+* `url(...)` and `Req.setUrl` now convert an internationalized host name to its
+  ASCII (punycode) form, so `url("https://i❤.ws/")` targets
+  `https://xn--i-7iq.ws/` (#231). Previously `java.net.URI` read the non-ASCII
+  authority as registry-based with no host, `RawUri` dropped the host, and the
+  request failed with "missing host". Only the host is converted — scheme,
+  userinfo, port, path, query and fragment pass through unchanged, and URLs
+  whose host is already ASCII are untouched.
+
+  A host is converted label by label with `java.net.IDN`. Labels that IDNA2003
+  rejects because they hold a code point assigned after Unicode 3.2 — most
+  emoji, for example `https://🦖.ws/` — are encoded by a built-in RFC 3492
+  punycode encoder instead. A string containing an internationalized label
+  plus characters a host name can't have (spaces, `%`, control characters,
+  and so on) throws `InternationalDomainConversionException` rather than being
+  converted into some other host.
+
+  `host(...)` and `:/` use the same conversion, so both APIs give a name the
+  same ASCII form. Emoji domains assigned after Unicode 3.2 now work there too
+  (`host("🦖.ws")`), where before they threw
+  `InternationalDomainConversionException`. Labels over 63 characters are still
+  rejected.
+
 ### Upgrading
 
 Streaming requests that stay open longer than 60 seconds now fail with a

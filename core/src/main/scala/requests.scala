@@ -459,7 +459,7 @@ trait RequestBuilderVerbs extends RequestVerbs {
    * Set the url of the request.
    */
   def setUrl(url: String) = {
-    subject.underlying(_.setUrl(url))
+    subject.underlying(_.setUrl(IDNDomainHelpers.urlWithAsciiHost(url)))
   }
 
   /**
