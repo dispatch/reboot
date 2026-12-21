@@ -117,7 +117,10 @@ object UriSpecification extends Properties("Uri") {
       "https://日本語.jp/パス" -> "https://xn--wgv71a119e.jp/%E3%83%91%E3%82%B9",
       // An emoji assigned after Unicode 3.2 is rejected by java.net.IDN
       // (IDNA2003) and is encoded directly instead.
-      "https://🦖.ws/a" -> "https://xn--mt9h.ws/a"
+      "https://🦖.ws/a" -> "https://xn--mt9h.ws/a",
+      // Newer code points mixed with ones IDNA2003 does know.
+      "https://bücher🦖.de/" -> "https://xn--bcher-kva46351g.de/",
+      "https://i❤🦖.ws/" -> "https://xn--i-7iqs400r.ws/"
     )) { case (input, expected) =>
       dispatch.url(input).url ?= expected
     }
@@ -200,6 +203,10 @@ object UriSpecification extends Properties("Uri") {
       "xn--bücher.de", "xn--🦖.ws", // ACE prefix on a label that isn't one
       "bü\u00a0cher.de", "🦖\u00a0ws", // no-break space
       "🔍\ufffd.ws", // replacement character
+      "🦖\u00a8.ws", // diaeresis: IDNA2003 maps it to space + combining mark
+      "🦖\u2100.ws", // account of: IDNA2003 maps it to "a/c"
+      "🦖\u2135a.ws", // alef symbol: IDNA2003 maps it to a Hebrew letter
+      "🦖\u0378.ws", // a code point no version of Unicode assigns
       "aא🦖.ws", "🦖אa.ws" // BiDi: right-to-left mixed with left-to-right
     )) { (bad: String) =>
       (Prop.throws(classOf[dispatch.InternationalDomainConversionException])(dispatch.host(bad))) &&

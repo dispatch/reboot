@@ -169,17 +169,25 @@ object IDNDomainHelpers {
    * NFC-normalized and lower cased, then RFC 3492 encoded behind the "xn--"
    * prefix.
    *
-   * Only the unassigned-code-point check of IDNA2003 had a say in getting
-   * here, so the rules it would have applied afterwards are applied by hand:
-   * the label may not begin or end with a hyphen or use the ACE prefix, its
-   * ASCII characters must be host characters, code points IDNA prohibits
-   * (whitespace, control, format, private use, unassigned) can't appear, and
-   * its directionality has to conform. Rejecting a string that isn't a host
-   * name matters: converting it anyway would target a host the caller didn't
-   * write.
+   * Only IDNA2003's unassigned-code-point check got to have a say in reaching
+   * here, so its other label rules are checked here instead:
+   *
+   *  - every code point is put to `java.net.IDN` on its own. One it encodes
+   *    stays in the label; one it reports unassigned, and that the JDK's
+   *    Unicode tables assign, is a newer code point, which is what this
+   *    fallback is for; one it refuses for any other reason — prohibited,
+   *    or mapped to something a host name can't hold — refuses the label;
+   *  - the code points IDNA2003 does know are then put to it together as a
+   *    label, which has it apply its mapping, STD3, hyphen, ACE prefix and
+   *    BiDi rules to all of them;
+   *  - the newer code points, which IDNA2003 never sees, are checked for
+   *    direction by hand (RFC 3454 section 6).
+   *
+   * Refusing a string that isn't a host name matters: converting it anyway
+   * would target a host the caller didn't write.
    *
    * Punycode output is at least as long as its input, so a label of more than
-   * 63 code points can be refused before any encoding work happens.
+   * 63 code points is refused before any encoding work happens.
    */
   private def punycodeLabel(label: String, cause: IllegalArgumentException): String = {
     val normalized =
@@ -195,44 +203,47 @@ object IDNDomainHelpers {
       InternationalDomainConversionException(s"Host label is too long: '$label'", cause)
 
     if (codePoints.length > 63) throw tooLong
-    if (
-      normalized.startsWith("-") ||
-      normalized.endsWith("-") ||
-      normalized.startsWith("xn--") ||
-      !codePoints.forall(isAllowedCodePoint) ||
-      !conformsToBidiRules(codePoints)
-    ) throw invalid
+    if (!conformsToBidiRules(codePoints)) throw invalid
 
-    val encoded =
-      if (normalized.forall(_ < 0x80)) normalized
-      else "xn--" + Punycode.encode(normalized)
+    val known = new StringBuilder
+    var newer = 0
+    codePoints.foreach { cp =>
+      if (cp < 0x80) known.append(cp.toChar)
+      else idnaCodePoint(cp) match {
+        case IdnaKnown => known.append(new String(Character.toChars(cp)))
+        case IdnaUnassigned => newer += 1
+        case IdnaRefused => throw invalid
+      }
+    }
+    if (newer == 0) throw invalid
+    if (known.nonEmpty) {
+      try IDN.toASCII(known.toString, IDN.USE_STD3_ASCII_RULES)
+      catch { case _: IllegalArgumentException => throw invalid }
+    }
+
+    val encoded = "xn--" + Punycode.encode(normalized)
     if (encoded.length > 63) throw tooLong
     encoded
   }
 
-  private def isLabelChar(c: Char): Boolean =
-    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+  /** What IDNA2003 makes of a single code point on its own. */
+  private sealed trait IdnaCodePoint
+  /** A code point java.net.IDN encodes (or maps to something it encodes). */
+  private case object IdnaKnown extends IdnaCodePoint
+  /** A code point IDNA2003's Unicode 3.2 tables don't know yet. */
+  private case object IdnaUnassigned extends IdnaCodePoint
+  /** A code point IDNA2003 refuses: prohibited, or mapped to a bad character. */
+  private case object IdnaRefused extends IdnaCodePoint
 
-  /** Code points a host label may hold: host characters for ASCII, and for the
-   *  rest anything Unicode assigns that is not whitespace, a control, a format
-   *  character, a private use character, a surrogate or a non-character. */
-  private def isAllowedCodePoint(cp: Int): Boolean =
-    if (cp < 0x80) isLabelChar(cp.toChar)
-    else if (
-      cp == 0xfffd ||
-      (cp >= 0xfdd0 && cp <= 0xfdef) ||
-      (cp & 0xfffe) == 0xfffe
-    ) false
-    else {
-      val category = Character.getType(cp)
-      category != Character.UNASSIGNED &&
-      category != Character.CONTROL &&
-      category != Character.FORMAT &&
-      category != Character.SURROGATE &&
-      category != Character.PRIVATE_USE &&
-      category != Character.SPACE_SEPARATOR &&
-      category != Character.LINE_SEPARATOR &&
-      category != Character.PARAGRAPH_SEPARATOR
+  private def idnaCodePoint(cp: Int): IdnaCodePoint =
+    try {
+      IDN.toASCII(new String(Character.toChars(cp)), IDN.USE_STD3_ASCII_RULES)
+      IdnaKnown
+    } catch {
+      case error: IllegalArgumentException
+          if onlyUnassigned(error) && Character.getType(cp) != Character.UNASSIGNED =>
+        IdnaUnassigned
+      case _: IllegalArgumentException => IdnaRefused
     }
 
   /** RFC 3454 section 6, the BiDi rule `java.net.IDN` applies while preparing
