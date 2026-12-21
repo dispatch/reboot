@@ -120,7 +120,13 @@ object UriSpecification extends Properties("Uri") {
       "https://🦖.ws/a" -> "https://xn--mt9h.ws/a",
       // Newer code points mixed with ones IDNA2003 does know.
       "https://bücher🦖.de/" -> "https://xn--bcher-kva46351g.de/",
-      "https://i❤🦖.ws/" -> "https://xn--i-7iqs400r.ws/"
+      "https://i❤🦖.ws/" -> "https://xn--i-7iqs400r.ws/",
+      // An emoji at either end doesn't make the hyphen next to it a leading
+      // or trailing hyphen.
+      "https://a-🦖.ws/" -> "https://xn--a--dx03a.ws/",
+      "https://🦖-a.ws/" -> "https://xn---a-bx03a.ws/",
+      // The fallback normalizes with NFKC, like nameprep does.
+      "https://🦖①.ws/" -> "https://xn--1-yd5s.ws/"
     )) { case (input, expected) =>
       dispatch.url(input).url ?= expected
     }

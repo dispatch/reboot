@@ -44,7 +44,11 @@
   no leading or trailing hyphen, no ACE prefix, no prohibited code points,
   conforming BiDi direction — still apply to labels that use the punycode
   fallback, and its Unicode label separators (U+3002, U+FF0E, U+FF61) are
-  treated as `.` before labels are split.
+  treated as `.` before labels are split. A label that takes the fallback is
+  encoded as it was written, NFKC normalized and lower cased, rather than as
+  IDNA2003 would have mapped it: for the code points whose IDNA2003 case
+  folding is not plain lower casing (ß → ss, for instance), a label that also
+  holds a newer code point keeps the character as written.
 
   `host(...)` and `:/` use the same conversion, so both APIs give a name the
   same ASCII form. Emoji domains assigned after Unicode 3.2 now work there too

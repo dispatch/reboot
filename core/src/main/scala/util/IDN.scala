@@ -165,12 +165,12 @@ object IDNDomainHelpers {
       .exists(_.startsWith("An unassigned code point was found in the input"))
 
   /**
-   * Encode an internationalized label that IDNA2003 can't handle as punycode:
-   * NFC-normalized and lower cased, then RFC 3492 encoded behind the "xn--"
-   * prefix.
+   * Encode an internationalized label that IDNA2003 can't handle as punycode.
    *
-   * Only IDNA2003's unassigned-code-point check got to have a say in reaching
-   * here, so its other label rules are checked here instead:
+   * IDNA2003 prepares a label before encoding it — normalizing, folding case
+   * and mapping some characters away — and then checks it. Only its
+   * unassigned-code-point check got to have a say in reaching here, so the
+   * rest are checked here instead:
    *
    *  - every code point is put to `java.net.IDN` on its own. One it encodes
    *    stays in the label; one it reports unassigned, and that the JDK's
@@ -179,10 +179,16 @@ object IDNDomainHelpers {
    *    or mapped to something a host name can't hold — refuses the label;
    *  - the code points IDNA2003 does know are then put to it together as a
    *    label, which has it apply its mapping, STD3, hyphen, ACE prefix and
-   *    BiDi rules to all of them;
-   *  - the newer code points, which IDNA2003 never sees, are checked for
-   *    direction by hand (RFC 3454 section 6).
+   *    BiDi rules to all of them in context;
+   *  - the newer code points, which IDNA2003 never sees, are checked by hand
+   *    for direction (RFC 3454 section 6).
    *
+   * The newer code points are not prepared at all, so the label is encoded as
+   * it was written (NFKC normalized and lower cased) rather than as IDNA2003
+   * would have mapped it: for the code points whose IDNA2003 case folding is
+   * not plain lower casing — `ß`, which IDNA2003 maps to "ss", among them — a
+   * label holding both kinds of code point keeps them as written. Reproducing
+   * that folding would mean carrying IDNA2003's tables in this library.
    * Refusing a string that isn't a host name matters: converting it anyway
    * would target a host the caller didn't write.
    *
@@ -191,7 +197,7 @@ object IDNDomainHelpers {
    */
   private def punycodeLabel(label: String, cause: IllegalArgumentException): String = {
     val normalized =
-      Normalizer.normalize(label, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
+      Normalizer.normalize(label, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
     val codePoints = normalized.codePoints().toArray
 
     def invalid =
@@ -204,6 +210,14 @@ object IDNDomainHelpers {
 
     if (codePoints.length > 63) throw tooLong
     if (!conformsToBidiRules(codePoints)) throw invalid
+    // Boundary rules belong to the label as it was written: an emoji at either
+    // end doesn't make the hyphen next to it a leading or trailing hyphen.
+    if (
+      normalized.startsWith("-") ||
+      normalized.endsWith("-") ||
+      normalized.startsWith("xn--") ||
+      codePoints.exists(cp => cp < 0x80 && !isLabelChar(cp.toChar))
+    ) throw invalid
 
     val known = new StringBuilder
     var newer = 0
@@ -216,8 +230,16 @@ object IDNDomainHelpers {
       }
     }
     if (newer == 0) throw invalid
-    if (known.nonEmpty) {
-      try IDN.toASCII(known.toString, IDN.USE_STD3_ASCII_RULES)
+
+    // What java.net.IDN knows of the label, validated as a label of its own so
+    // that its rules see those code points in context. Hyphens that only
+    // became leading or trailing once the newer code points were left out
+    // aren't boundary hyphens of the label, so they come off for that check.
+    var rest = known.toString
+    if (!normalized.startsWith("-")) rest = rest.dropWhile(_ == '-')
+    if (!normalized.endsWith("-")) rest = rest.reverse.dropWhile(_ == '-').reverse
+    if (rest.nonEmpty) {
+      try IDN.toASCII(rest, IDN.USE_STD3_ASCII_RULES)
       catch { case _: IllegalArgumentException => throw invalid }
     }
 
@@ -225,6 +247,9 @@ object IDNDomainHelpers {
     if (encoded.length > 63) throw tooLong
     encoded
   }
+
+  private def isLabelChar(c: Char): Boolean =
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
 
   /** What IDNA2003 makes of a single code point on its own. */
   private sealed trait IdnaCodePoint
