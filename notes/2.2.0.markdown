@@ -48,7 +48,8 @@
   encoded as it was written, NFKC normalized and lower cased, rather than as
   IDNA2003 would have mapped it: for the code points whose IDNA2003 case
   folding is not plain lower casing (ß → ss, for instance), a label that also
-  holds a newer code point keeps the character as written.
+  holds a newer code point keeps the character as written; a newer code point
+  that normalizes to ordinary letters (🄰 → a) becomes those letters.
 
   `host(...)` and `:/` use the same conversion, so both APIs give a name the
   same ASCII form. Emoji domains assigned after Unicode 3.2 now work there too

@@ -126,7 +126,10 @@ object UriSpecification extends Properties("Uri") {
       "https://a-🦖.ws/" -> "https://xn--a--dx03a.ws/",
       "https://🦖-a.ws/" -> "https://xn---a-bx03a.ws/",
       // The fallback normalizes with NFKC, like nameprep does.
-      "https://🦖①.ws/" -> "https://xn--1-yd5s.ws/"
+      "https://🦖①.ws/" -> "https://xn--1-yd5s.ws/",
+      // A newer code point that normalizes to ordinary letters becomes them:
+      // U+1F130 🄰 SQUARED LATIN CAPITAL LETTER A normalizes to "a".
+      "https://🄰.ws/" -> "https://a.ws/"
     )) { case (input, expected) =>
       dispatch.url(input).url ?= expected
     }

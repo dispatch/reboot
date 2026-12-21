@@ -189,6 +189,9 @@ object IDNDomainHelpers {
    * not plain lower casing — `ß`, which IDNA2003 maps to "ss", among them — a
    * label holding both kinds of code point keeps them as written. Reproducing
    * that folding would mean carrying IDNA2003's tables in this library.
+   * A label whose newer code points normalize into code points IDNA2003 knows
+   * (U+1F130 🄰 becomes "a") has no newer code point left and is handed to
+   * `java.net.IDN` to encode.
    * Refusing a string that isn't a host name matters: converting it anyway
    * would target a host the caller didn't write.
    *
@@ -229,23 +232,29 @@ object IDNDomainHelpers {
         case IdnaRefused => throw invalid
       }
     }
-    if (newer == 0) throw invalid
-
-    // What java.net.IDN knows of the label, validated as a label of its own so
-    // that its rules see those code points in context. Hyphens that only
-    // became leading or trailing once the newer code points were left out
-    // aren't boundary hyphens of the label, so they come off for that check.
-    var rest = known.toString
-    if (!normalized.startsWith("-")) rest = rest.dropWhile(_ == '-')
-    if (!normalized.endsWith("-")) rest = rest.reverse.dropWhile(_ == '-').reverse
-    if (rest.nonEmpty) {
-      try IDN.toASCII(rest, IDN.USE_STD3_ASCII_RULES)
+    if (newer == 0) {
+      // Normalizing turned the newer code points into code points IDNA2003
+      // knows — U+1F130 SQUARED LATIN CAPITAL LETTER A becomes "a" — so
+      // java.net.IDN can encode the label itself.
+      try IDN.toASCII(normalized, IDN.USE_STD3_ASCII_RULES)
       catch { case _: IllegalArgumentException => throw invalid }
-    }
+    } else {
+      // What java.net.IDN knows of the label, validated as a label of its own
+      // so that its rules see those code points in context. Hyphens that only
+      // became leading or trailing once the newer code points were left out
+      // aren't boundary hyphens of the label, so they come off for that check.
+      var rest = known.toString
+      if (!normalized.startsWith("-")) rest = rest.dropWhile(_ == '-')
+      if (!normalized.endsWith("-")) rest = rest.reverse.dropWhile(_ == '-').reverse
+      if (rest.nonEmpty) {
+        try IDN.toASCII(rest, IDN.USE_STD3_ASCII_RULES)
+        catch { case _: IllegalArgumentException => throw invalid }
+      }
 
-    val encoded = "xn--" + Punycode.encode(normalized)
-    if (encoded.length > 63) throw tooLong
-    encoded
+      val encoded = "xn--" + Punycode.encode(normalized)
+      if (encoded.length > 63) throw tooLong
+      encoded
+    }
   }
 
   private def isLabelChar(c: Char): Boolean =
