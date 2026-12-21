@@ -116,51 +116,140 @@ object IDNDomainHelpers {
    */
   private[dispatch] def asciiHostName(host: String): String =
     if (host.forall(_ < 0x80)) host
-    else host.split("\\.", -1).map(asciiLabel).mkString(".")
+    else withAsciiStops(host).split("\\.", -1).map(asciiLabel).mkString(".")
+
+  /**
+   * IDNA treats U+3002, U+FF0E and U+FF61 as label separators (RFC 3490
+   * section 3.1) and `java.net.IDN` maps them to "." while preparing a name.
+   * The punycode fallback doesn't run that preparation, so the mapping happens
+   * here; otherwise a label boundary written with one of them would be encoded
+   * into a single punycode label and name a different host.
+   */
+  private def withAsciiStops(host: String): String =
+    if (!host.exists(isUnicodeStop)) host
+    else host.map(c => if (isUnicodeStop(c)) '.' else c)
+
+  private def isUnicodeStop(c: Char): Boolean =
+    c == '\u3002' || c == '\uff0e' || c == '\uff61'
 
   private def asciiLabel(label: String): String =
     if (label.forall(_ < 0x80)) label
     else {
       try IDN.toASCII(label, IDN.USE_STD3_ASCII_RULES)
       catch {
-        // IDNA2003, which java.net.IDN implements, rejects any code point
-        // that was unassigned in Unicode 3.2 — most emoji among them. Encode
-        // such a label directly instead.
-        case _: IllegalArgumentException => punycodeLabel(label)
+        // IDNA2003's tables stop at Unicode 3.2, so java.net.IDN reports every
+        // code point assigned since — most emoji, for instance — as
+        // unassigned. Only that rejection is answered by the punycode fallback
+        // below; everything else java.net.IDN refuses (STD3 rules, hyphens,
+        // BiDi, the ACE prefix, length) stays refused.
+        case error: IllegalArgumentException if onlyUnassigned(error) =>
+          punycodeLabel(label, error)
+        case error: IllegalArgumentException =>
+          throw InternationalDomainConversionException(
+            "Error converting domain name to ASCII",
+            error
+          )
       }
     }
 
   /**
+   * Did `java.net.IDN` refuse the label for no reason other than holding code
+   * points that were unassigned in Unicode 3.2? It reports those as the cause
+   * of its `IllegalArgumentException`, and checks them before its other rules,
+   * so a label can carry both an unknown code point and a rule violation. The
+   * rules it never got to are applied by [[punycodeLabel]].
+   */
+  private def onlyUnassigned(error: IllegalArgumentException): Boolean =
+    Option(error.getCause)
+      .flatMap(cause => Option(cause.getMessage))
+      .exists(_.startsWith("An unassigned code point was found in the input"))
+
+  /**
    * Encode an internationalized label that IDNA2003 can't handle as punycode:
    * NFC-normalized and lower cased, then RFC 3492 encoded behind the "xn--"
-   * prefix. Any ASCII character left in the label must be a host character,
-   * so that a string that isn't a host name at all is rejected rather than
-   * silently turned into a different one.
+   * prefix.
+   *
+   * Only the unassigned-code-point check of IDNA2003 had a say in getting
+   * here, so the rules it would have applied afterwards are applied by hand:
+   * the label may not begin or end with a hyphen or use the ACE prefix, its
+   * ASCII characters must be host characters, code points IDNA prohibits
+   * (whitespace, control, format, private use, unassigned) can't appear, and
+   * its directionality has to conform. Rejecting a string that isn't a host
+   * name matters: converting it anyway would target a host the caller didn't
+   * write.
+   *
+   * Punycode output is at least as long as its input, so a label of more than
+   * 63 code points can be refused before any encoding work happens.
    */
-  private def punycodeLabel(label: String): String = {
+  private def punycodeLabel(label: String, cause: IllegalArgumentException): String = {
     val normalized =
       Normalizer.normalize(label, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
-    val ascii = normalized.filter(_ < 0x80)
-    if (!ascii.forall(isLabelChar)) {
-      throw InternationalDomainConversionException(
+    val codePoints = normalized.codePoints().toArray
+
+    def invalid =
+      InternationalDomainConversionException(
         s"Not a valid host label: '$label'",
-        new IllegalArgumentException("label contains characters that are not valid in a host name")
+        cause
       )
-    }
+    def tooLong =
+      InternationalDomainConversionException(s"Host label is too long: '$label'", cause)
+
+    if (codePoints.length > 63) throw tooLong
+    if (
+      normalized.startsWith("-") ||
+      normalized.endsWith("-") ||
+      normalized.startsWith("xn--") ||
+      !codePoints.forall(isAllowedCodePoint) ||
+      !conformsToBidiRules(codePoints)
+    ) throw invalid
+
     val encoded =
-      if (ascii.length == normalized.length) normalized
+      if (normalized.forall(_ < 0x80)) normalized
       else "xn--" + Punycode.encode(normalized)
-    if (encoded.length > 63) {
-      throw InternationalDomainConversionException(
-        s"Host label is too long: '$label'",
-        new IllegalArgumentException("label exceeds the 63 character limit")
-      )
-    }
+    if (encoded.length > 63) throw tooLong
     encoded
   }
 
   private def isLabelChar(c: Char): Boolean =
     (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+
+  /** Code points a host label may hold: host characters for ASCII, and for the
+   *  rest anything Unicode assigns that is not whitespace, a control, a format
+   *  character, a private use character, a surrogate or a non-character. */
+  private def isAllowedCodePoint(cp: Int): Boolean =
+    if (cp < 0x80) isLabelChar(cp.toChar)
+    else if (
+      cp == 0xfffd ||
+      (cp >= 0xfdd0 && cp <= 0xfdef) ||
+      (cp & 0xfffe) == 0xfffe
+    ) false
+    else {
+      val category = Character.getType(cp)
+      category != Character.UNASSIGNED &&
+      category != Character.CONTROL &&
+      category != Character.FORMAT &&
+      category != Character.SURROGATE &&
+      category != Character.PRIVATE_USE &&
+      category != Character.SPACE_SEPARATOR &&
+      category != Character.LINE_SEPARATOR &&
+      category != Character.PARAGRAPH_SEPARATOR
+    }
+
+  /** RFC 3454 section 6, the BiDi rule `java.net.IDN` applies while preparing
+   *  a name: a label may not mix right-to-left with left-to-right characters,
+   *  and one holding a right-to-left character has to start and end with one.
+   */
+  private def conformsToBidiRules(codePoints: Array[Int]): Boolean = {
+    def isRandAL(direction: Byte): Boolean =
+      direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+      direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+    val directions = codePoints.map(cp => Character.getDirectionality(cp))
+    if (!directions.exists(isRandAL)) true
+    else
+      isRandAL(directions.head) &&
+      isRandAL(directions.last) &&
+      !directions.contains(Character.DIRECTIONALITY_LEFT_TO_RIGHT)
+  }
 
   private def isScheme(candidate: String): Boolean = {
     def isAlpha(c: Char) = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')

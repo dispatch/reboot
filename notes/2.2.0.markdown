@@ -40,7 +40,11 @@
   punycode encoder instead. A string containing an internationalized label
   plus characters a host name can't have (spaces, `%`, control characters,
   and so on) throws `InternationalDomainConversionException` rather than being
-  converted into some other host.
+  converted into some other host. The rules IDNA2003 applies to a label —
+  no leading or trailing hyphen, no ACE prefix, no prohibited code points,
+  conforming BiDi direction — still apply to labels that use the punycode
+  fallback, and its Unicode label separators (U+3002, U+FF0E, U+FF61) are
+  treated as `.` before labels are split.
 
   `host(...)` and `:/` use the same conversion, so both APIs give a name the
   same ASCII form. Emoji domains assigned after Unicode 3.2 now work there too

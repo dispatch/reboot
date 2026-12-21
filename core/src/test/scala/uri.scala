@@ -171,6 +171,41 @@ object UriSpecification extends Properties("Uri") {
       dispatch.Punycode.encode(label) ?= encoded
     }
 
+  /** IDNA treats U+3002, U+FF0E and U+FF61 as label separators. In the punycode
+   *  fallback for code points newer than Unicode 3.2 a label written with one
+   *  of them has to remain a label boundary, or the request would name a
+   *  different host.
+   */
+  property("url() and host() split labels on IDNA's Unicode dots") =
+    forAll(Gen.oneOf(
+      "🦖。ws" -> "xn--mt9h.ws", // U+3002 ideographic full stop
+      "🦖．ws" -> "xn--mt9h.ws", // U+FF0E fullwidth full stop
+      "🦖｡ws" -> "xn--mt9h.ws", // U+FF61 halfwidth ideographic full stop
+      "i❤。ws" -> "xn--i-7iq.ws",
+      "bücher。de" -> "xn--bcher-kva.de"
+    )) { case (name, ascii) =>
+      (dispatch.host(name).url ?= s"http://$ascii/") &&
+      (dispatch.url(s"http://$name/").url ?= s"http://$ascii/")
+    }
+
+  /** IDNA2003 refuses these labels. Supporting code points its tables never
+   *  heard of must not turn any of them into an accepted host, so the rules
+   *  java.net.IDN checks after its unassigned-code-point check (hyphens, the
+   *  ACE prefix, prohibited code points, BiDi direction) still apply.
+   */
+  property("Rejects labels IDNA2003 refuses, with or without newer code points") =
+    forAll(Gen.oneOf(
+      "-bücher.de", "bücher-.de", // leading or trailing hyphen
+      "-🦖.ws", "🦖-.ws", // ... next to a code point only the fallback knows
+      "xn--bücher.de", "xn--🦖.ws", // ACE prefix on a label that isn't one
+      "bü\u00a0cher.de", "🦖\u00a0ws", // no-break space
+      "🔍\ufffd.ws", // replacement character
+      "aא🦖.ws", "🦖אa.ws" // BiDi: right-to-left mixed with left-to-right
+    )) { (bad: String) =>
+      (Prop.throws(classOf[dispatch.InternationalDomainConversionException])(dispatch.host(bad))) &&
+      (Prop.throws(classOf[dispatch.InternationalDomainConversionException])(dispatch.url(s"http://$bad/").url))
+    }
+
   /** Converting the host must not move the boundary between userinfo, host,
    *  port and path: the request still targets the host RFC 3986 puts after
    *  the last "@" before the path, just as it would for an ASCII host (the
